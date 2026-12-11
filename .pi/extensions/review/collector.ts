@@ -71,14 +71,20 @@ export function readWorkspaceFile(cwd: string, relInput: string): { relPath: str
 	if (!fs.existsSync(absPath)) {
 		throw new Error(`找不到文件：${relPath}`);
 	}
-	const stat = fs.statSync(absPath);
+	const realRoot = fs.realpathSync(path.resolve(cwd));
+	const realTarget = fs.realpathSync(absPath);
+	const realRel = path.relative(realRoot, realTarget);
+	if (realRel.startsWith("..") || path.isAbsolute(realRel)) {
+		throw new Error(`符号链接越界：不允许读取工作区外部目标（${relPath}）。`);
+	}
+	const stat = fs.statSync(realTarget);
 	if (!stat.isFile()) {
 		throw new Error(`目标不是普通文件：${relPath}`);
 	}
 	if (stat.size > MAX_FILE_BYTES) {
 		throw new Error(`文件过大（${Math.round(stat.size / 1024)} KB），当前审阅台上限为 256 KB。`);
 	}
-	const buf = fs.readFileSync(absPath);
+	const buf = fs.readFileSync(realTarget);
 	if (buf.includes(0)) {
 		throw new Error(`暂不支持审阅二进制文件：${relPath}`);
 	}

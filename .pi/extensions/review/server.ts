@@ -35,6 +35,7 @@ export class ReviewServer {
 	private callbacks: ReviewServerCallbacks;
 	private nextAnnotationSeq = 1;
 	private targetCache = new Map<string, CachedTargetState>();
+	private pendingRevisionTarget: { mode: ReviewMode; targetPath?: string } | null = null;
 
 	constructor(callbacks: ReviewServerCallbacks) {
 		this.callbacks = callbacks;
@@ -193,23 +194,43 @@ export class ReviewServer {
 	}
 
 	public pushNextVersionFromRuntime(): boolean {
-		const prev = this.state.versions[this.state.versions.length - 1];
+		const target = this.pendingRevisionTarget ?? { mode: this.state.mode, targetPath: this.state.targetPath };
+		this.pendingRevisionTarget = null;
+
+		const isCurrentTarget =
+			target.mode === this.state.mode && (target.targetPath ?? "") === (this.state.targetPath ?? "");
+
+		const targetKey = this.cacheKey(target.mode, target.targetPath);
+		const targetState = isCurrentTarget ? this.state : this.targetCache.get(targetKey)?.state;
+		if (!targetState) {
+			this.setAgentBusy(false, "");
+			return false;
+		}
+
+		const prev = targetState.versions[targetState.versions.length - 1];
 		let nextContent = "";
 
-		if (this.state.mode === "last") {
+		if (target.mode === "last") {
 			nextContent = this.callbacks.getLatestAssistantReply() ?? "";
-		} else if (this.state.mode === "diff") {
+		} else if (target.mode === "diff") {
 			nextContent = collectGitDiff(this.callbacks.cwd).content;
-		} else if (this.state.targetPath) {
+		} else if (target.targetPath) {
 			try {
-				nextContent = readWorkspaceFile(this.callbacks.cwd, this.state.targetPath).content;
+				nextContent = readWorkspaceFile(this.callbacks.cwd, target.targetPath).content;
 			} catch {
+				this.setAgentBusy(false, "");
 				return false;
 			}
 		}
 
 		if (!nextContent || (prev && prev.content === nextContent)) {
-			this.setAgentBusy(false, "");
+			targetState.agentBusy = false;
+			targetState.agentStatusText = "";
+			if (isCurrentTarget) {
+				this.broadcastState();
+			} else {
+				this.setAgentBusy(false, "");
+			}
 			return false;
 		}
 
@@ -218,17 +239,26 @@ export class ReviewServer {
 			version: nextNum,
 			label: `V${nextNum}`,
 			content: nextContent,
-			mode: this.state.mode,
-			sourcePath: this.state.targetPath,
+			mode: target.mode,
+			sourcePath: target.targetPath,
 			prevContent: prev?.content,
 		});
 
-		this.state.versions.push(nextVer);
-		this.state.currentVersion = nextNum;
-		this.state.agentBusy = false;
-		this.state.agentStatusText = "";
-		this.saveCurrentToCache();
-		this.broadcastState();
+		targetState.versions.push(nextVer);
+		targetState.currentVersion = nextNum;
+		targetState.agentBusy = false;
+		targetState.agentStatusText = "";
+
+		if (isCurrentTarget) {
+			this.saveCurrentToCache();
+			this.broadcastState();
+		} else {
+			const cached = this.targetCache.get(targetKey);
+			if (cached) {
+				cached.state = structuredClone(targetState);
+			}
+			this.setAgentBusy(false, "");
+		}
 		return true;
 	}
 
@@ -488,6 +518,10 @@ export class ReviewServer {
 					return;
 				}
 
+				const prevAnnotations = structuredClone(this.state.annotations);
+				const prevVerification = structuredClone(this.state.verificationList);
+				const prevStatus = this.state.agentStatusText;
+
 				const carriedAnnotations = [
 					...this.state.verificationList.filter((v) => v.status === "reopen").map((v) => v.annotation),
 					...this.state.annotations,
@@ -501,10 +535,22 @@ export class ReviewServer {
 				this.state.annotations = [];
 				this.state.agentBusy = true;
 				this.state.agentStatusText = "修订中…";
+				this.pendingRevisionTarget = { mode: this.state.mode, targetPath: this.state.targetPath };
 				this.saveCurrentToCache();
 				this.broadcastState();
 
-				await this.callbacks.onSubmitFeedback(compiled, this.state);
+				try {
+					await this.callbacks.onSubmitFeedback(compiled, this.state);
+				} catch (submitErr) {
+					this.state.annotations = prevAnnotations;
+					this.state.verificationList = prevVerification;
+					this.state.agentBusy = false;
+					this.state.agentStatusText = prevStatus;
+					this.pendingRevisionTarget = null;
+					this.saveCurrentToCache();
+					this.broadcastState();
+					throw submitErr;
+				}
 
 				this.sendJson(res, 200, {
 					state: this.state,
