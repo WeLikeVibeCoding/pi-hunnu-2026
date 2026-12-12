@@ -438,6 +438,24 @@ export class ReviewServer {
 						filePath: typeof body.filePath === "string" ? body.filePath : this.state.targetPath,
 						createdAt: new Date().toISOString(),
 					});
+				} else if (action === "edit") {
+					const { id, severity } = body;
+					const comment = typeof body.comment === "string" ? body.comment.trim() : "";
+					if (!comment) {
+						this.sendJson(res, 400, { error: "批注内容不能为空。" });
+						return;
+					}
+					if (severity !== "must" && severity !== "suggest" && severity !== "keep") {
+						this.sendJson(res, 400, { error: "无效的批注严重度。" });
+						return;
+					}
+					const annotation = this.state.annotations.find((a) => a.id === id);
+					if (!annotation) {
+						this.sendJson(res, 404, { error: "找不到要编辑的批注。" });
+						return;
+					}
+					annotation.comment = comment;
+					annotation.severity = severity;
 				} else if (action === "delete") {
 					const id = String(body.id || "");
 					this.state.annotations = this.state.annotations.filter((a) => a.id !== id);

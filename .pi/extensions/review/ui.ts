@@ -92,6 +92,12 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
     -webkit-font-smoothing: antialiased;
   }
 
+  button:focus-visible, .ann-edit select:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+  button:disabled, select:disabled, .ann-edit textarea:disabled { opacity: 0.35; cursor: not-allowed; }
+
   .app { display: flex; flex-direction: column; height: 100vh; }
 
   /* Topbar: clean editorial strip, no avatar icon, no small clutter */
@@ -165,7 +171,6 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
   .btn-primary:hover {
     background: var(--btn-primary-hover); border-color: var(--btn-primary-hover);
   }
-  .btn-primary:disabled { opacity: 0.35; cursor: not-allowed; }
   .btn-icon { width: 30px; padding: 0; justify-content: center; border-color: transparent; background: transparent; }
   .btn-icon:hover { background: var(--surface-hover); border-color: transparent; }
   .btn-sm { height: 26px; padding: 0 9px; font-size: 12px; }
@@ -366,6 +371,12 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
   .rtab.active .tab-count { color: var(--ink); }
   .tab-count.has-pending { color: var(--suggest); font-weight: 700; }
 
+  .ann-filters:not([hidden]) { display: flex; gap: 4px; padding: 8px 12px 0; }
+  .ann-filters .btn { flex: 1; justify-content: center; }
+  .ann-filters .btn[aria-pressed="true"] {
+    background: var(--btn-primary-bg); border-color: var(--btn-primary-bg); color: var(--btn-primary-fg);
+  }
+
   .right-scroll { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
   .empty-state {
     padding: 40px 16px; text-align: center; color: var(--ink-3); font-size: 12.5px;
@@ -397,6 +408,11 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
     -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.5;
   }
   .ann-comment { font-size: 13px; color: var(--ink); white-space: pre-wrap; line-height: 1.55; }
+
+  .ann-card-actions { display: flex; gap: 4px; }
+  .ann-edit { display: flex; flex-direction: column; gap: 8px; cursor: auto; }
+  .ann-edit-actions { display: flex; align-items: center; gap: 6px; }
+  .ann-edit-actions select { margin-right: auto; }
 
   .verify-actions { display: flex; gap: 6px; margin-top: 9px; }
   .v-btn {
@@ -593,6 +609,12 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
         </button>
       </div>
 
+      <div class="ann-filters" id="annotationFilters" role="group" aria-label="批注严重度筛选">
+        <button class="btn btn-sm" data-ann-filter="all" aria-pressed="true">全部</button>
+        <button class="btn btn-sm" data-ann-filter="must" aria-pressed="false">必改</button>
+        <button class="btn btn-sm" data-ann-filter="suggest" aria-pressed="false">建议</button>
+        <button class="btn btn-sm" data-ann-filter="keep" aria-pressed="false">保留</button>
+      </div>
       <div class="right-scroll" id="rightList"></div>
 
       <div class="right-footer">
@@ -609,6 +631,21 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
     </aside>
   </div>
 </div>
+
+<template id="annotationEditorTemplate">
+  <form class="ann-edit">
+    <textarea class="pop-textarea" name="comment" aria-label="批注内容" required></textarea>
+    <div class="ann-edit-actions">
+      <select class="file-select" name="severity" aria-label="批注严重度">
+        <option value="must">必改</option>
+        <option value="suggest">建议</option>
+        <option value="keep">保留</option>
+      </select>
+      <button class="btn btn-sm" type="button" data-cancel-edit>取消</button>
+      <button class="btn btn-primary btn-sm" type="submit">保存</button>
+    </div>
+  </form>
+</template>
 
 <!-- Step 1: Minimal floating selection toolbar -->
 <div class="mini-bar" id="miniBar">
@@ -661,6 +698,8 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
 (() => {
   const TOKEN = ${safeToken};
   const DEMO_MODE = ${safeDemo};
+  const EDIT_LOCKED_CONTROLS = "#modeSwitcher button, #fileSelect, #viewSwitcher button, #onlyChangesToggle, "
+    + ".rtab, [data-ann-filter], [data-edit-ann], [data-del-ann], [data-verify-id], [data-reopen-note], .gutter-add, #popSaveBtn";
 
   const SVG_CHECK = '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
   const SVG_CHECK_SM = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
@@ -673,6 +712,8 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
   let state = null;
   let activeView = "read"; // "read" | "richdiff" | "rawdiff"
   let activeRightTab = "annotations";
+  let annotationFilter = "all";
+  let annotationEditor = null;
   let compiledPreview = "";
   let previewOpen = false;
   let onlyChanges = false;
@@ -1106,11 +1147,43 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
       t.classList.toggle("active", t.dataset.rtab === activeRightTab);
     });
 
+    renderRightList();
+
+    // Preview bar
+    if (!compiledPreview) previewOpen = false;
+    $("previewBar").style.display = compiledPreview ? "flex" : "none";
+    $("previewBox").textContent = compiledPreview;
+    $("previewBox").classList.toggle("open", Boolean(compiledPreview && previewOpen));
+    $("previewChevron").textContent = previewOpen ? "▾" : "▸";
+
+    // Sync theme icon
+    const isDark = document.documentElement.dataset.theme === "dark";
+    $("themeIcon").innerHTML = isDark ? SVG_SUN : SVG_MOON;
+
+    void renderMermaidBlocks();
+  }
+
+  function renderRightList() {
+    const list = $("rightList");
+    const filters = $("annotationFilters");
+    filters.hidden = activeRightTab !== "annotations";
+    filters.querySelectorAll("[data-ann-filter]").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.annFilter === annotationFilter));
+    });
+
+    // Keep the form and its draft when an SSE update replaces the cards.
+    const focusedControl = annotationEditor?.form.contains(document.activeElement) ? document.activeElement : null;
     if (activeRightTab === "annotations") {
-      if (!state.annotations.length) {
-        $("rightList").innerHTML = '<div class="empty-state"><strong>暂无批注</strong>划选正文或点击行首 + 即可添加。</div>';
+      const annotations = annotationFilter === "all"
+        ? state.annotations
+        : state.annotations.filter((ann) => ann.severity === annotationFilter || ann.id === annotationEditor?.id);
+      if (!annotations.length) {
+        list.innerHTML = state.annotations.length
+          ? '<div class="empty-state"><strong>此严重度暂无批注</strong></div>'
+          : '<div class="empty-state"><strong>暂无批注</strong>划选正文或点击行首 + 即可添加。</div>';
       } else {
-        $("rightList").innerHTML = state.annotations.map((ann) => {
+        list.innerHTML = annotations.map((ann) => {
+          const editing = annotationEditor?.id === ann.id;
           const loc = ann.lineStart ? ("L" + ann.lineStart + (ann.lineEnd && ann.lineEnd > ann.lineStart ? "-" + ann.lineEnd : "")) : "选区";
           return \`
             <div class="ann-card \${ann.severity}" data-jump-line="\${ann.lineStart || 1}">
@@ -1121,18 +1194,27 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
                   <span>\${sevLabel(ann.severity)}</span>
                   <span>· \${loc}</span>
                 </div>
-                <button class="btn btn-icon btn-sm" data-del-ann="\${ann.id}" title="删除">\${SVG_X}</button>
+                <div class="ann-card-actions">
+                  \${editing ? "" : \`<button class="btn btn-ghost btn-sm" data-edit-ann="\${ann.id}">编辑</button>\`}
+                  <button class="btn btn-icon btn-sm" data-del-ann="\${ann.id}" title="删除" aria-label="删除批注">\${SVG_X}</button>
+                </div>
               </div>
               <div class="ann-quote">\${escapeHtml(ann.quote)}</div>
-              <div class="ann-comment">\${escapeHtml(ann.comment)}</div>
+              \${editing ? '<div data-editor-slot></div>' : \`<div class="ann-comment">\${escapeHtml(ann.comment)}</div>\`}
             </div>\`;
         }).join("");
       }
+      if (annotationEditor) {
+        const slot = list.querySelector("[data-editor-slot]");
+        if (slot) slot.replaceWith(annotationEditor.form);
+        else list.append(annotationEditor.form);
+        focusedControl?.focus({ preventScroll: true });
+      }
     } else {
       if (!state.verificationList.length) {
-        $("rightList").innerHTML = '<div class="empty-state"><strong>暂无核销项</strong>发送批注并收到修订版后，上轮批注会列于此逐条核对。</div>';
+        list.innerHTML = '<div class="empty-state"><strong>暂无核销项</strong>发送批注并收到修订版后，上轮批注会列于此逐条核对。</div>';
       } else {
-        $("rightList").innerHTML = state.verificationList.map((item) => {
+        list.innerHTML = state.verificationList.map((item) => {
           const ann = item.annotation;
           return \`
             <div class="ann-card \${ann.severity}" data-jump-line="\${ann.lineStart || 1}">
@@ -1156,19 +1238,14 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
       }
     }
 
-    // Preview bar & submit button
+    const editing = Boolean(annotationEditor);
+    document.querySelectorAll(EDIT_LOCKED_CONTROLS).forEach((control) => { control.disabled = editing; });
+
     const reopenedCount = state.verificationList.filter((v) => v.status === "reopen").length;
     const totalToSend = state.annotations.length + reopenedCount;
     const hasNote = Boolean($("generalNote").value.trim());
-
-    if (!compiledPreview) previewOpen = false;
-    $("previewBar").style.display = compiledPreview ? "flex" : "none";
-    $("previewBox").textContent = compiledPreview;
-    $("previewBox").classList.toggle("open", Boolean(compiledPreview && previewOpen));
-    $("previewChevron").textContent = previewOpen ? "▾" : "▸";
-
     const submitBtn = $("submitBtn");
-    submitBtn.disabled = state.agentBusy || (totalToSend === 0 && !hasNote);
+    submitBtn.disabled = editing || state.agentBusy || (totalToSend === 0 && !hasNote);
     if (state.agentBusy) {
       submitBtn.textContent = "修订中…";
     } else if (totalToSend > 0) {
@@ -1178,15 +1255,10 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
     } else {
       submitBtn.textContent = "添加批注后发送";
     }
-
-    // Sync theme icon
-    const isDark = document.documentElement.dataset.theme === "dark";
-    $("themeIcon").innerHTML = isDark ? SVG_SUN : SVG_MOON;
-
-    void renderMermaidBlocks();
   }
 
   function jumpToLine(lineNo) {
+    if (annotationEditor) return;
     const target = document.querySelector(\`[data-line-start="\${lineNo}"]\`)
       || Array.from(document.querySelectorAll("[data-line-start]")).find((el) => Number(el.dataset.lineStart) >= lineNo);
     if (!target) return;
@@ -1256,6 +1328,7 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
   }
 
   async function saveAnnotation() {
+    if (annotationEditor) return;
     const comment = $("popComment").value.trim();
     if (!comment) { showNotice("请输入批注内容"); return; }
     const res = await apiFetch("/api/annotations", {
@@ -1280,6 +1353,7 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
 
   document.addEventListener("click", async (e) => {
     const target = e.target;
+    if (annotationEditor && target.closest(EDIT_LOCKED_CONTROLS + ", [data-toggle-read]")) return;
 
     // Mini selection bar action
     const miniBtn = target.closest("[data-mini]");
@@ -1318,8 +1392,10 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
           body: JSON.stringify({ mode: modeBtn.dataset.mode }),
         });
         state = res.state; compiledPreview = res.compiledPreview || "";
-        activeView = "read";
-        activeRightTab = state.verificationList.some((v) => v.status === "pending") ? "verify" : "annotations";
+        if (!annotationEditor) {
+          activeView = "read";
+          activeRightTab = state.verificationList.some((v) => v.status === "pending") ? "verify" : "annotations";
+        }
         renderAll();
       } catch (err) { showNotice(err.message); }
       return;
@@ -1376,6 +1452,29 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
       return;
     }
 
+    const editBtn = target.closest("[data-edit-ann]");
+    if (editBtn) {
+      const ann = state.annotations.find((a) => a.id === editBtn.dataset.editAnn);
+      if (!ann) return;
+      const form = $("annotationEditorTemplate").content.firstElementChild.cloneNode(true);
+      form.elements.comment.value = ann.comment;
+      form.elements.severity.value = ann.severity;
+      hideMiniBar();
+      annotationEditor = { id: ann.id, form, saving: false };
+      renderRightList();
+      form.elements.comment.focus();
+      return;
+    }
+
+    if (target.closest("[data-cancel-edit]")) {
+      if (!annotationEditor || annotationEditor.saving) return;
+      const { id } = annotationEditor;
+      annotationEditor = null;
+      renderRightList();
+      $("rightList").querySelector(\`[data-edit-ann="\${id}"]\`)?.focus();
+      return;
+    }
+
     // Delete annotation
     const delBtn = target.closest("[data-del-ann]");
     if (delBtn) {
@@ -1404,7 +1503,7 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
 
     // Jump from card
     const card = target.closest(".ann-card");
-    if (card && !target.closest("input") && !target.closest("button")) {
+    if (card && !target.closest("input, button, .ann-edit")) {
       jumpToLine(Number(card.dataset.jumpLine || 1));
       return;
     }
@@ -1418,6 +1517,7 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
 
   // Two-step text selection -> sleek mini bar first
   $("docContainer").addEventListener("mouseup", () => {
+    if (annotationEditor) return;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed) return;
     const text = sel.toString().trim();
@@ -1434,9 +1534,44 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
     });
   });
 
+  $("annotationFilters").addEventListener("click", (e) => {
+    const button = e.target.closest("[data-ann-filter]");
+    if (!button || !state || annotationEditor) return;
+    annotationFilter = button.dataset.annFilter;
+    renderRightList();
+  });
+
+  $("rightList").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const editor = annotationEditor;
+    if (!editor || editor.saving || e.target !== editor.form) return;
+    const { id, form } = editor;
+    const comment = form.elements.comment.value.trim();
+    const severity = form.elements.severity.value;
+    if (!comment) { showNotice("请输入批注内容"); return; }
+    const controls = form.querySelectorAll("textarea, select, button");
+    editor.saving = true;
+    controls.forEach((control) => { control.disabled = true; });
+    try {
+      const res = await apiFetch("/api/annotations", {
+        method: "POST",
+        body: JSON.stringify({ action: "edit", id, comment, severity }),
+      });
+      annotationEditor = null;
+      state = res.state; compiledPreview = res.compiledPreview || "";
+      renderAll();
+      showNotice("已更新批注");
+    } catch (err) {
+      showNotice(err.message);
+    } finally {
+      editor.saving = false;
+      controls.forEach((control) => { control.disabled = false; });
+    }
+  });
+
   $("rightList").addEventListener("change", async (e) => {
     const inp = e.target.closest("[data-reopen-note]");
-    if (!inp) return;
+    if (!inp || annotationEditor) return;
     const res = await apiFetch("/api/annotations", {
       method: "POST",
       body: JSON.stringify({ action: "verify", id: inp.dataset.reopenNote, status: "reopen", reopenNote: inp.value }),
@@ -1446,6 +1581,7 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
   });
 
   $("fileSelect").addEventListener("change", async (e) => {
+    if (annotationEditor) return;
     try {
       const res = await apiFetch("/api/switch", {
         method: "POST",
@@ -1457,7 +1593,11 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
     } catch (err) { showNotice(err.message); }
   });
 
-  $("onlyChangesToggle").addEventListener("change", (e) => { onlyChanges = e.target.checked; renderAll(); });
+  $("onlyChangesToggle").addEventListener("change", (e) => {
+    if (annotationEditor) return;
+    onlyChanges = e.target.checked;
+    renderAll();
+  });
   $("previewToggle").addEventListener("click", () => { previewOpen = !previewOpen; renderAll(); });
   $("copyPromptBtn").addEventListener("click", async () => {
     try { await navigator.clipboard.writeText(compiledPreview); showNotice("指令已复制"); }
@@ -1471,7 +1611,13 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
 
   $("popComment").addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); saveAnnotation(); }
-    if (e.key === "Escape") closePopover();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !e.isComposing) {
+      closePopover();
+      hideMiniBar();
+    }
   });
 
   $("popAskBtn").addEventListener("click", async () => {
@@ -1502,6 +1648,7 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
   });
 
   $("submitBtn").addEventListener("click", async () => {
+    if (annotationEditor) return;
     try {
       const res = await apiFetch("/api/submit", {
         method: "POST",
@@ -1545,7 +1692,7 @@ export function renderWorkbenchHtml(token: string, demoMode = false): string {
       const sameMode = state && state.mode === payload.state.mode && state.targetPath === payload.state.targetPath;
       state = payload.state;
       compiledPreview = payload.compiledPreview || "";
-      if (sameMode && prevLen > 0 && state.versions.length > prevLen) {
+      if (!annotationEditor && sameMode && prevLen > 0 && state.versions.length > prevLen) {
         const isRichDoc = state.mode === "last" || (state.mode === "file" && /\\.md$/i.test(state.targetPath || ""));
         activeView = isRichDoc ? "richdiff" : "rawdiff";
         activeRightTab = "verify";
