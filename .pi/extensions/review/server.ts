@@ -8,7 +8,7 @@ import {
 	listSuggestedFiles,
 	readWorkspaceFile,
 } from "./collector.ts";
-import { compileStructuredFeedback, exportReviewSnapshotMarkdown } from "./compiler.ts";
+import { compileStructuredFeedback, exportReviewSnapshotMarkdown, formatPrReviewSummary } from "./compiler.ts";
 import type { AnnotationSeverity, ChecklistStatus, ReviewMode, ReviewSessionState } from "./types.ts";
 import { renderWorkbenchHtml } from "./ui.ts";
 
@@ -394,6 +394,11 @@ export class ReviewServer {
 				state: this.state,
 				compiledPreview: this.buildCompiledPreview(),
 			});
+			return;
+		}
+
+		if (req.method === "GET" && url.pathname === "/api/pr-summary") {
+			this.sendJson(res, 200, { summary: formatPrReviewSummary(this.state) });
 			return;
 		}
 
