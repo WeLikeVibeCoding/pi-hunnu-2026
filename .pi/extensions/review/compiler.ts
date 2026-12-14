@@ -106,6 +106,49 @@ export function compileStructuredFeedback(params: {
 	return sections.join("\n\n").trim();
 }
 
+function formatPrSummaryText(text: string): string {
+	return redactSensitiveText(text.trim().replace(/\s+/g, " ")).replace(/[\\`*_[\]<>]/g, "\\$&");
+}
+
+/** Format a redacted Markdown summary of the current review for a GitHub PR comment. */
+export function formatPrReviewSummary(state: ReviewSessionState): string {
+	const { title, targetPath, versions, currentVersion, annotations, verificationList } = state;
+	const target = formatPrSummaryText(title);
+	const location = targetPath && targetPath !== title ? `（${formatPrSummaryText(targetPath)}）` : "";
+	const statusLabels: Record<VerificationItem["status"], string> = {
+		verified: "已核销",
+		pending: "待核对",
+		reopen: "待返工",
+	};
+	const counts = { verified: 0, pending: 0, reopen: 0 };
+	const verificationLines = verificationList.map(({ annotation, status, reopenNote }) => {
+		counts[status]++;
+		const note = status === "reopen" && reopenNote?.trim() ? `（复核：${formatPrSummaryText(reopenNote)}）` : "";
+		return `- ${statusLabels[status]} #${annotation.index} ${formatPrSummaryText(annotation.comment)}${note}`;
+	});
+	const lines = [
+		"## Pi PR 审阅摘要",
+		"",
+		`- 审阅对象：${target}${location}`,
+		`- 版本：共 ${versions.length} 个版本${versions.length ? `（当前 V${currentVersion}）` : ""}`,
+		`- 核销：已核销 ${counts.verified} 项 · 待核对 ${counts.pending} 项 · 待返工 ${counts.reopen} 项`,
+	];
+	if (verificationLines.length) {
+		lines.push("", "### 核销明细", "", verificationLines.join("\n"));
+	}
+	lines.push("", `### 当前批注（${annotations.length} 条）`, "");
+	if (annotations.length === 0) {
+		lines.push("暂无批注。");
+	}
+	for (const annotation of annotations) {
+		const annotationLocation = redactSensitiveText(formatLocation(annotation).replace(/\s+/g, " "));
+		lines.push(
+			`- #${annotation.index} ${SEVERITY_META[annotation.severity].badge}（${annotationLocation}）：${formatPrSummaryText(annotation.comment)}`,
+		);
+	}
+	return lines.join("\n");
+}
+
 export function exportReviewSnapshotMarkdown(cwd: string, state: ReviewSessionState): { relPath: string; bytes: number } {
 	const dir = path.join(cwd, ".pi", "reviews");
 	fs.mkdirSync(dir, { recursive: true });
